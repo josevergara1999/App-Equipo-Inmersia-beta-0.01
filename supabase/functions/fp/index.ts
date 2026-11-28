@@ -331,6 +331,16 @@ const rpcSocio = (fn: string, armar: any) => async (req: any, res: any) => {
     res.json({ ...out, estado: est });
   } catch (e: any) { console.error(fn + ":", e.message); res.status(500).json({ error: "No se pudo completar, intenta de nuevo" }); }
 };
+app.get("/api/fp/caja/historial", rateLimit(60, "fp-caja"), cajaAuth, async (req: any, res: any) => {
+  try {
+    const dia = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
+    const hoy = dia(new Date());
+    const desde = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
+    const evs: any[] = await lyRest(`loyalty_events?cashier_id=eq.${req.cajero.id}&tipo=in.(sello,canje,cupon)&created_at=gte.${desde}&select=tipo,created_at,nota,dispositivo,loyalty_members(nombre,codigo6)&order=created_at.desc&limit=200`) || [];
+    const items = evs.filter(e => dia(new Date(e.created_at)) === hoy).map(e => ({ tipo: e.tipo, hora: e.created_at, nombre: e.loyalty_members?.nombre || "Cliente", codigo: e.loyalty_members?.codigo6 || "", nota: e.nota || "" }));
+    res.json({ items });
+  } catch (e) { fallo(res, e); }
+});
 app.post("/api/fp/caja/sellar",  rateLimit(80, "fp-caja"), cajaAuth, rpcSocio("fp_sellar",         (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
 app.post("/api/fp/caja/canjear", rateLimit(80, "fp-caja"), cajaAuth, rpcSocio("fp_canjear_premio", (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
 
