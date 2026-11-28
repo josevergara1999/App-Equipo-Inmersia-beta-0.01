@@ -576,7 +576,7 @@ const hoyChile = () => {
   return { fecha: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, anio: d.getFullYear(), mmdd: `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, hhmm: `${pad(d.getHours())}:${pad(d.getMinutes())}`, dow: d.getDay() };
 };
 const rellenar = (t: string, m: any, p: any) =>
-  String(t || "").replace(/\{nombre\}/g, (m?.nombre || "").split(" ")[0] || "amigo/a").replace(/\{premio\}/g, p?.premio || "tu premio").replace(/\{beneficio\}/g, p?.cumple_texto || "tu beneficio de cumpleaños");
+  String(t || "").replace(/[{(]nombre[})]/g, (m?.nombre || "").split(" ")[0] || "amigo/a").replace(/[{(]premio[})]/g, p?.premio || "tu premio").replace(/[{(]beneficio[})]/g, p?.cumple_texto || "tu beneficio de cumpleaños");
 
 // Envía a una lista de suscripciones; devuelve {ok, mal}. Borra las que el navegador ya dio de baja.
 async function enviarPush(subs: any[], armar: (s: any) => any) {
