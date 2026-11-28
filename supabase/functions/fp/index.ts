@@ -326,6 +326,7 @@ const rpcSocio = (fn: string, armar: any) => async (req: any, res: any) => {
     if (r.error) return res.status(r.status).json({ error: r.error });
     const out = await lyRest(`rpc/${fn}`, { method: "POST", body: JSON.stringify(armar(r.m, req, idem(b.idem), b)) });
     if (out?.ok && !out.repetido) await anotarMov(r.m.id, req.cajero.id, fn === "fp_sellar" ? "sello" : "canje", limpio(b.disp, 60), limpio(b.nota, 300));
+    if (out?.ok && !out.repetido && fn === "fp_canjear_premio") avisarAdmin(req.prog.id, "Premio canjeado", `${r.m.nombre || "Un cliente"} canjeó ${req.prog.premio || "su premio"}${req.cajero?.nombre ? " · caja: " + req.cajero.nombre : ""}`, "fp-canje");
     const est = await estadoSocio(req.prog, lyUno(await lyRest(`loyalty_members?id=eq.${r.m.id}&select=id,codigo,codigo6,nombre,saldo,canjes,qr_clave,ultimo_sello,tarjeta,program_id,nacimiento&limit=1`)));
     res.json({ ...out, estado: est });
   } catch (e: any) { console.error(fn + ":", e.message); res.status(500).json({ error: "No se pudo completar, intenta de nuevo" }); }
@@ -578,7 +579,7 @@ async function enviarPush(subs: any[], armar: (s: any) => any) {
         ok++;
       } catch (e: any) {
         mal++;
-        if (e?.statusCode === 404 || e?.statusCode === 410) lyRest(`fp_push_subs?id=eq.${s.id}`, { method: "DELETE" }).catch(() => {});
+        if (e?.statusCode === 404 || e?.statusCode === 410) lyRest(`${s.tabla || "fp_push_subs"}?id=eq.${s.id}`, { method: "DELETE" }).catch(() => {});
       }
     }));
   }
@@ -615,6 +616,33 @@ app.post("/api/fp/:slug/push/baja", rateLimit(20, "fp-push"), async (req: any, r
     await lyRest(`fp_push_subs?member_id=eq.${m.id}&endpoint=eq.${enc(String(endpoint || ""))}`, { method: "DELETE" });
     res.json({ ok: true });
   } catch (e) { fallo(res, e, "push baja"); }
+});
+
+// ── Aviso al administrador (celular) ───────────────────────────────────────
+const adminSubs = async (progId: string) => (await lyRest(`fp_push_admin?program_id=eq.${progId}&select=id,endpoint,p256dh,auth&limit=50`) || []).map((x: any) => ({ ...x, tabla: "fp_push_admin" }));
+async function avisarAdmin(progId: string, titulo: string, cuerpo: string, tag: string) {
+  try { const subs = await adminSubs(progId); if (subs.length) await enviarPush(subs, () => ({ title: titulo, body: cuerpo, url: "./", tag })); }
+  catch (e: any) { console.error("avisarAdmin:", e.message); }
+}
+app.get("/api/fp/admin/push/estado", adminAuth, async (req: any, res: any) => {
+  try { res.json({ clave: VAPID_PUB, total: (await adminSubs(req.p.id)).length }); } catch (e) { fallo(res, e, "push admin estado"); }
+});
+app.post("/api/fp/admin/push/suscribir", rateLimit(20, "fp-pushadm"), adminAuth, async (req: any, res: any) => {
+  try {
+    const sub = req.body?.sub || {}; const ep = String(sub.endpoint || ""), k = sub.keys || {};
+    if (!/^https:\/\/[^\s]{10,500}$/.test(ep) || !k.p256dh || !k.auth || String(k.p256dh).length > 200 || String(k.auth).length > 100) return res.status(400).json({ error: "Suscripción no válida" });
+    await lyRest("fp_push_admin?on_conflict=endpoint", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" },
+      body: JSON.stringify({ program_id: req.p.id, endpoint: ep, p256dh: String(k.p256dh), auth: String(k.auth), ua: String(req.headers["user-agent"] || "").slice(0, 160) }) });
+    res.json({ ok: true });
+  } catch (e) { fallo(res, e, "push admin suscribir"); }
+});
+app.post("/api/fp/admin/push/baja", rateLimit(20, "fp-pushadm"), adminAuth, async (req: any, res: any) => {
+  try { await lyRest(`fp_push_admin?program_id=eq.${req.p.id}&endpoint=eq.${enc(String(req.body?.endpoint || ""))}`, { method: "DELETE" }); res.json({ ok: true }); }
+  catch (e) { fallo(res, e, "push admin baja"); }
+});
+app.post("/api/fp/admin/push/prueba", rateLimit(10, "fp-pushadm"), adminAuth, async (req: any, res: any) => {
+  try { await avisarAdmin(req.p.id, "Prueba de aviso", "Así te avisaremos cuando se canjee un premio.", "fp-prueba"); res.json({ ok: true }); }
+  catch (e) { fallo(res, e, "push admin prueba"); }
 });
 
 // ── Admin ───────────────────────────────────────────────────────────────────
