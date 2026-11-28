@@ -7792,8 +7792,8 @@ function LyAccesosFP(){
   return(<div style={{...D_CARD,padding:"14px 16px",marginBottom:14}}>
     <div style={{fontFamily:"var(--font-mono)",fontSize:9.5,letterSpacing:".16em",textTransform:"uppercase",color:PC.tx4,marginBottom:10}}>Accesos de Family Pets</div>
     <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
-      {[["Admin","Socios, cajeros y programa",base+"admin/"],
-        ["Caja","Escanear y sellar en el mesón",base+"caja/"],
+      {[["Admin","Socios, cajeros y programa","https://josevergara1999.github.io/fp-admin/"],
+        ["Caja","Escanear y sellar en el mesón","https://josevergara1999.github.io/fp-caja/"],
         ["Tarjeta (demo)","Ver la app como cliente",base+"?demo=1"]].map(([t,d,u])=>(
         <div key={t} style={{flex:"1 1 150px",border:"1px solid "+PC.line2,borderRadius:12,overflow:"hidden"}}>
           <a href={u} target="_blank" rel="noopener noreferrer" onClick={e=>abrirEnNavegador(e,u)}
