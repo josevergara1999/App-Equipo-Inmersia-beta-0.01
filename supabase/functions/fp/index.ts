@@ -195,6 +195,7 @@ app.post("/api/fp/:slug/alta", rateLimit(15, "fp-alta"), async (req: any, res: a
             codigo6: String(crypto.randomInt(0, 1000000)).padStart(6, "0"),
             qr_clave: crypto.randomBytes(24).toString("hex"),
             nombre, telefono: telefono || null, email: email || null, tarjeta, nacimiento: nacOk ? nacRaw : null,
+            mascota: ["perro", "gato", "ambos", "otro"].includes(b.mascota) ? b.mascota : null,
             sorteo_ok: b.sorteo === true, consent_at: new Date().toISOString(),
           }),
         }));
@@ -583,7 +584,10 @@ async function enviarPush(subs: any[], armar: (s: any) => any) {
   }
   return { ok, mal };
 }
-const subsDe = (progId: string) => lyRest(`fp_push_subs?program_id=eq.${progId}&select=id,member_id,endpoint,p256dh,auth,loyalty_members(nombre,saldo,canjes,nacimiento)&limit=5000`);
+const subsDe = (progId: string) => lyRest(`fp_push_subs?program_id=eq.${progId}&select=id,member_id,endpoint,p256dh,auth,loyalty_members(nombre,saldo,canjes,nacimiento,mascota)&limit=5000`);
+// Público de un aviso: perro y gato incluyen a quienes tienen ambos.
+const PUBLICOS = ["todos", "perro", "gato", "otro"];
+const porPublico = (subs: any[], pub: string) => pub === "todos" || !PUBLICOS.includes(pub) ? subs : subs.filter((s: any) => { const m = s.loyalty_members?.mascota; return pub === "otro" ? m === "otro" : m === pub || m === "ambos"; });
 
 // ── Cliente ─────────────────────────────────────────────────────────────────
 app.get("/api/fp/:slug/push/clave", rateLimit(60, "fp-pushk"), (_req: any, res: any) => res.json({ clave: VAPID_PUB }));
@@ -619,8 +623,9 @@ app.get("/api/fp/admin/avisos", adminAuth, async (req: any, res: any) => {
     const p = req.p;
     const avisos = await lyRest(`fp_avisos?program_id=eq.${p.id}&select=*&order=created_at.desc&limit=100`);
     const envios = await lyRest(`fp_envios?program_id=eq.${p.id}&select=*&order=created_at.desc&limit=40`);
-    const subs = await lyRest(`fp_push_subs?program_id=eq.${p.id}&select=member_id&limit=5000`);
-    res.json({ avisos, envios, auto: autoDe(p), tope: p.aviso_tope_sem ?? 3, suscritos: new Set(subs.map((s: any) => s.member_id)).size, configurado: !!(VAPID_PUB && VAPID_PRV) });
+    const subs = await lyRest(`fp_push_subs?program_id=eq.${p.id}&select=member_id,loyalty_members(mascota)&limit=5000`);
+    const cuenta = (pub: string) => new Set(porPublico(subs, pub).map((s: any) => s.member_id)).size;
+    res.json({ avisos, envios, auto: autoDe(p), tope: p.aviso_tope_sem ?? 3, suscritos: cuenta("todos"), publicos: { todos: cuenta("todos"), perro: cuenta("perro"), gato: cuenta("gato"), otro: cuenta("otro") }, configurado: !!(VAPID_PUB && VAPID_PRV) });
   } catch (e) { fallo(res, e, "avisos"); }
 });
 const textoAviso = (b: any) => ({ titulo: limpio(b?.titulo, 60), cuerpo: limpio(b?.cuerpo, 180) });
@@ -628,9 +633,10 @@ app.post("/api/fp/admin/avisos/enviar", rateLimit(10, "fp-avisoenv"), adminAuth,
   try {
     const { titulo, cuerpo } = textoAviso(req.body);
     if (!titulo || !cuerpo) return res.status(400).json({ error: "Escribe el título y el mensaje" });
-    const subs = await subsDe(req.p.id);
+    const pub = PUBLICOS.includes(String(req.body?.publico)) ? String(req.body.publico) : "todos";
+    const subs = porPublico(await subsDe(req.p.id), pub);
     const r = await enviarPush(subs, (s: any) => ({ title: rellenar(titulo, s.loyalty_members, req.p), body: rellenar(cuerpo, s.loyalty_members, req.p), url: "./", tag: "fp-manual" }));
-    await lyRest("fp_envios", { method: "POST", body: JSON.stringify({ program_id: req.p.id, origen: "Manual", titulo, cuerpo, enviados: r.ok, fallidos: r.mal }) });
+    await lyRest("fp_envios", { method: "POST", body: JSON.stringify({ program_id: req.p.id, origen: "Manual" + (pub === "todos" ? "" : " · " + pub), titulo, cuerpo, enviados: r.ok, fallidos: r.mal }) });
     res.json({ ok: true, enviados: r.ok, fallidos: r.mal });
   } catch (e) { fallo(res, e, "avisos enviar"); }
 });
@@ -644,7 +650,8 @@ app.post("/api/fp/admin/avisos/guardar", adminAuth, async (req: any, res: any) =
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha || "")) ? b.fecha : null;
     if (tipo === "repetido" && !dias.length) return res.status(400).json({ error: "Elige al menos un día" });
     if (tipo === "unico" && !fecha) return res.status(400).json({ error: "Elige la fecha" });
-    const fila = { titulo, cuerpo, tipo, hora, dias: tipo === "repetido" ? dias : [], fecha: tipo === "unico" ? fecha : null, activo: b.activo !== false };
+    const publico = PUBLICOS.includes(String(b.publico)) ? String(b.publico) : "todos";
+    const fila = { titulo, cuerpo, publico, tipo, hora, dias: tipo === "repetido" ? dias : [], fecha: tipo === "unico" ? fecha : null, activo: b.activo !== false };
     if (b.id) {
       if (!UUID.test(String(b.id))) return res.status(400).json({ error: "Aviso no válido" });
       await lyRest(`fp_avisos?id=eq.${b.id}&program_id=eq.${req.p.id}`, { method: "PATCH", body: JSON.stringify({ ...fila, ultimo_envio: null }) });
@@ -712,8 +719,8 @@ app.post("/api/fp/cron", async (req: any, res: any) => {
         // Se marca antes de enviar: si el disparador corre dos veces, no se duplica.
         const marcado = await lyRest(`fp_avisos?id=eq.${a.id}&or=(ultimo_envio.is.null,ultimo_envio.neq.${t.fecha})`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ultimo_envio: t.fecha, ...(a.tipo === "unico" ? { activo: false } : {}) }) });
         if (!marcado.length) continue;
-        const r = await enviarPush(subsAll, (s: any) => ({ title: rellenar(a.titulo, s.loyalty_members, p), body: rellenar(a.cuerpo, s.loyalty_members, p), url: "./", tag: "fp-prog-" + a.id }));
-        await lyRest("fp_envios", { method: "POST", body: JSON.stringify({ program_id: p.id, origen: "Programado", titulo: a.titulo, cuerpo: a.cuerpo, enviados: r.ok, fallidos: r.mal }) });
+        const r = await enviarPush(porPublico(subsAll, a.publico || "todos"), (s: any) => ({ title: rellenar(a.titulo, s.loyalty_members, p), body: rellenar(a.cuerpo, s.loyalty_members, p), url: "./", tag: "fp-prog-" + a.id }));
+        await lyRest("fp_envios", { method: "POST", body: JSON.stringify({ program_id: p.id, origen: "Programado" + (a.publico && a.publico !== "todos" ? " · " + a.publico : ""), titulo: a.titulo, cuerpo: a.cuerpo, enviados: r.ok, fallidos: r.mal }) });
         resumen["prog:" + a.id] = r.ok;
       }
 
