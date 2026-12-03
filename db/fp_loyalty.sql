@@ -116,6 +116,11 @@ begin
     return jsonb_build_object('ok', true, 'repetido', true, 'saldo', m.saldo, 'meta', p.meta, 'listo', m.saldo >= p.meta);
   end if;
 
+  -- Tarjeta completa: primero se canjea el premio (si no, quedaba "9 de 8").
+  if m.saldo >= p.meta then
+    return jsonb_build_object('ok', false, 'motivo', 'tarjeta_completa', 'saldo', m.saldo, 'meta', p.meta);
+  end if;
+
   if m.ultimo_sello is not null then
     espera := (m.ultimo_sello + make_interval(hours => p.min_horas)) - now();
     if espera > interval '0' then
