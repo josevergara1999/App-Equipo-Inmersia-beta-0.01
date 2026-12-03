@@ -176,6 +176,8 @@ app.post("/api/fp/:slug/alta", rateLimit(15, "fp-alta"), async (req: any, res: a
     const telefono = String(b.telefono || "").replace(/[^\d+]/g, "").slice(0, 16);
     const emailRaw = String(b.email || "").trim().toLowerCase().slice(0, 120);
     const email = /^[\w.+-]+@[\w.-]+\.\w{2,}$/.test(emailRaw) ? emailRaw : "";
+    const nTel = (t: string) => { const d = String(t || "").replace(/\D/g, ""); return d.length >= 8 ? d.slice(-9) : ""; };
+    const nMail = (e: string) => { const [u, d] = String(e || "").toLowerCase().split("@"); if (!d) return ""; let l = u.split("+")[0]; if (d === "gmail.com" || d === "googlemail.com") l = l.replace(/\./g, ""); return l + "@" + (d === "googlemail.com" ? "gmail.com" : d); };
     if (!nombre) return res.status(400).json({ error: "Escribe tu nombre" });
     if (telefono.length < 8 && !email.includes("@")) return res.status(400).json({ error: "Escribe un teléfono o un correo" });
 
@@ -207,12 +209,10 @@ app.post("/api/fp/:slug/alta", rateLimit(15, "fp-alta"), async (req: any, res: a
     // Un correo o teléfono que ya tiene otra tarjeta en este programa no recibe el descuento otra vez.
     let repetido = false;
     if (p.bienvenida_activa) {
-      const filtros: string[] = [];
-      if (email) filtros.push(`email.eq.${encodeURIComponent(email)}`);
-      if (telefono.length >= 8) filtros.push(`telefono.eq.${encodeURIComponent(telefono)}`);
-      if (filtros.length) {
-        const otros = await lyRest(`loyalty_members?program_id=eq.${p.id}&id=neq.${socio.id}&or=(${filtros.join(",")})&select=id&limit=1`);
-        repetido = Array.isArray(otros) && otros.length > 0;
+      const kT = nTel(telefono), kE = nMail(email);
+      if (kT || kE) {
+        const otros = await lyRest(`loyalty_members?program_id=eq.${p.id}&id=neq.${socio.id}&select=telefono,email&limit=5000`);
+        repetido = Array.isArray(otros) && otros.some((o: any) => (kT && nTel(o.telefono) === kT) || (kE && nMail(o.email) === kE));
       }
     }
     if (p.bienvenida_activa && !repetido) {
@@ -792,7 +792,14 @@ app.post("/api/fp/cron", async (req: any, res: any) => {
         // Se marca antes de enviar: si el disparador corre dos veces, no se duplica.
         const marcado = await lyRest(`fp_avisos?id=eq.${a.id}&or=(ultimo_envio.is.null,ultimo_envio.neq.${t.fecha})`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ultimo_envio: t.fecha, ...(a.tipo === "unico" ? { activo: false } : {}) }) });
         if (!marcado.length) continue;
-        const r = await enviarPush(porPublico(subsAll, a.publico || "todos"), (s: any) => ({ title: rellenar(a.titulo, s.loyalty_members, p), body: rellenar(a.cuerpo, s.loyalty_members, p), url: "./", tag: "fp-prog-" + a.id }));
+        let r: any;
+        try { r = await enviarPush(porPublico(subsAll, a.publico || "todos"), (s: any) => ({ title: rellenar(a.titulo, s.loyalty_members, p), body: rellenar(a.cuerpo, s.loyalty_members, p), url: "./", tag: "fp-prog-" + a.id })); }
+        catch (e: any) { r = { ok: 0, mal: -1 }; console.error("fp envio:", e?.message); }
+        if (r.ok === 0 && r.mal !== 0) {
+          // No llegó a nadie: se deshace la marca para que el próximo minuto lo reintente.
+          await lyRest(`fp_avisos?id=eq.${a.id}`, { method: "PATCH", body: JSON.stringify({ ultimo_envio: a.ultimo_envio || null, ...(a.tipo === "unico" ? { activo: true } : {}) }) }).catch(() => {});
+          continue;
+        }
         await lyRest("fp_envios", { method: "POST", body: JSON.stringify({ program_id: p.id, origen: "Programado" + (a.publico && a.publico !== "todos" ? " · " + a.publico : ""), titulo: a.titulo, cuerpo: a.cuerpo, enviados: r.ok, fallidos: r.mal }) });
         resumen["prog:" + a.id] = r.ok;
       }
