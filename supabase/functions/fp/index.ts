@@ -128,7 +128,7 @@ async function resolverSocio(prog: any, body: any) {
     const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${prog.id}&codigo=eq.${enc(cod)}&select=${sel}&limit=1`));
     if (!m) return { error: "Tarjeta no encontrada", status: 404 };
     const ok = leerQR(body.qr, prog, m);
-    if (ok === "vencido") return { error: "El QR venció. Pídele al cliente que lo actualice", status: 400 };
+    if (ok === "vencido") return { error: "El QR venció. Pídele al cliente que lo actualice, o usa su código de 6 dígitos", status: 400 };
     if (!ok) return { error: "QR no válido", status: 400 };
     return { m };
   }
@@ -352,7 +352,7 @@ app.get("/api/fp/caja/historial", rateLimit(60, "fp-caja"), cajaAuth, async (req
     const hoy = dia(new Date());
     const desde = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
     const evs: any[] = await lyRest(`loyalty_events?cashier_id=eq.${req.cajero.id}&tipo=in.(sello,canje,cupon)&created_at=gte.${desde}&select=tipo,created_at,nota,dispositivo,loyalty_members(nombre,codigo6)&order=created_at.desc&limit=200`) || [];
-    const items = evs.filter(e => dia(new Date(e.created_at)) === hoy).map(e => ({ tipo: e.tipo, hora: e.created_at, nombre: e.loyalty_members?.nombre || "Cliente", codigo: e.loyalty_members?.codigo6 || "", nota: e.nota || "" }));
+    const items = evs.filter(e => dia(new Date(e.created_at)) === hoy).map(e => ({ tipo: e.tipo, hora: e.created_at, nombre: e.loyalty_members?.nombre || "Cliente", codigo: "", nota: e.nota || "" }));
     res.json({ items });
   } catch (e) { fallo(res, e); }
 });
@@ -413,7 +413,7 @@ app.post("/api/fp/admin/password", rateLimit(10, "fp-adm"), adminAuth, async (re
     const actual = String(req.body?.actual || ""), nueva = String(req.body?.nueva || "");
     if (nueva.length < 10 || nueva.length > 200) return res.status(400).json({ error: "La contraseña nueva lleva al menos 10 caracteres" });
     const a = lyUno(await lyRest(`fp_admins?id=eq.${req.admin.id}&select=pass_salt,pass_hash&limit=1`));
-    if (!a || !iguales(a.pass_hash, await hashPin(actual, a.pass_salt))) return res.status(401).json({ error: "La contraseña actual no coincide" });
+    if (!a || !iguales(a.pass_hash, await hashPin(actual, a.pass_salt))) return res.status(400).json({ error: "La contraseña actual no coincide" });
     const salt = crypto.randomBytes(16).toString("hex"), hash = await hashPin(nueva, salt);
     await lyRest(`fp_admins?id=eq.${req.admin.id}`, { method: "PATCH", body: JSON.stringify({ pass_salt: salt, pass_hash: hash }) });
     // El hash nuevo invalida las sesiones anteriores; se devuelve un token válido para esta.
@@ -426,12 +426,13 @@ app.get("/api/fp/admin/programa", adminAuth, (req: any, res: any) => res.json({ 
 app.post("/api/fp/admin/programa", adminAuth, async (req: any, res: any) => {
   try {
     const b = req.body || {};
-    const num = (v: any, min: number, max: number, def: number) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
+    let fuera = "";
+    const num = (v: any, min: number, max: number, def: number, et = "") => { const n = parseInt(v, 10); if (Number.isFinite(n) && (n < min || n > max)) fuera = fuera || `${et || "El valor"} debe estar entre ${min} y ${max}`; return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
     const campos: any = {
       nombre: b.nombre, premio: b.premio,
-      meta: b.meta !== undefined ? num(b.meta, 3, 8, 8) : undefined,
-      min_horas: b.min_horas !== undefined ? num(b.min_horas, 0, 168, 12) : undefined,
-      qr_segundos: b.qr_segundos !== undefined ? num(b.qr_segundos, 30, 900, 120) : undefined,
+      meta: b.meta !== undefined ? num(b.meta, 3, 8, 8, "Los sellos para el premio") : undefined,
+      min_horas: b.min_horas !== undefined ? num(b.min_horas, 0, 168, 12, "Las horas entre sellos") : undefined,
+      qr_segundos: b.qr_segundos !== undefined ? num(b.qr_segundos, 30, 900, 120, "La duración del QR (segundos)") : undefined,
       bienvenida_activa: typeof b.bienvenida_activa === "boolean" ? b.bienvenida_activa : undefined,
       bienvenida_texto: b.bienvenida_texto, cumple_texto: b.cumple_texto, cumple_activo: typeof b.cumple_activo === "boolean" ? b.cumple_activo : undefined, sorteo_activo: typeof b.sorteo_activo === "boolean" ? b.sorteo_activo : undefined,
       sorteo_texto: b.sorteo_texto, activo: typeof b.activo === "boolean" ? b.activo : undefined,
@@ -441,6 +442,7 @@ app.post("/api/fp/admin/programa", adminAuth, async (req: any, res: any) => {
       logo_text: b.logo_text !== undefined ? String(b.logo_text).slice(0, 60) : undefined,
       tarjetas: Array.isArray(b.tarjetas) ? b.tarjetas.slice(0, 12).map((t: any) => ({ id: String(t.id || "").replace(/[^a-z0-9-]/gi, "").slice(0, 30), nombre: String(t.nombre || "").slice(0, 40), img: urlOk(t.img) ? String(t.img) : "", claro: !!t.claro })).filter((t: any) => t.id && t.img) : undefined,
     };
+    if (fuera) return res.status(400).json({ error: fuera });
     for (const k of ["nombre", "premio", "bienvenida_texto", "sorteo_texto", "cumple_texto"]) if (campos[k] !== undefined) campos[k] = String(campos[k]).slice(0, 200);
     Object.keys(campos).forEach((k) => campos[k] === undefined && delete campos[k]);
     campos.updated_at = new Date().toISOString();
@@ -536,6 +538,7 @@ app.post("/api/fp/admin/sorteo", adminAuth, async (req: any, res: any) => {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) return res.status(400).json({ error: "Mes no válido" });
     const ya = lyUno(await lyRest(`loyalty_draws?program_id=eq.${p.id}&mes=eq.${mes}&select=id&limit=1`));
     if (ya) return res.status(409).json({ error: "Ese mes ya se sorteó" });
+    if (mes >= hoyChile().fecha.slice(0, 7)) return res.status(400).json({ error: "Solo se puede sortear un mes ya terminado" });
     const [y, m] = mes.split("-").map(Number);
     const fin = new Date(Date.UTC(y, m, 1)).toISOString();
     const lista = await lyRest(`loyalty_members?program_id=eq.${p.id}&sorteo_ok=eq.true&created_at=lt.${enc(fin)}&select=id,nombre,telefono&limit=5000`);
@@ -701,6 +704,7 @@ app.post("/api/fp/admin/avisos/guardar", adminAuth, async (req: any, res: any) =
     const tipo = b.tipo === "repetido" ? "repetido" : "unico";
     const dias = Array.isArray(b.dias) ? [...new Set(b.dias.map((d: any) => parseInt(d, 10)).filter((d: number) => d >= 0 && d <= 6))] : [];
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha || "")) ? b.fecha : null;
+    if (tipo === "unico" && fecha && fecha < hoyChile().fecha) return res.status(400).json({ error: "Esa fecha ya pasó. Elige hoy o una fecha futura" });
     if (tipo === "repetido" && !dias.length) return res.status(400).json({ error: "Elige al menos un día" });
     if (tipo === "unico" && !fecha) return res.status(400).json({ error: "Elige la fecha" });
     const publico = PUBLICOS.includes(String(b.publico)) ? String(b.publico) : "todos";
