@@ -1841,8 +1841,9 @@ app.get("/api/loyalty/programs/:id/socios", soloEquipo, async (req, res) => {
 
 // Borrar socios (pruebas). Sellos, canjes y dispositivos caen por cascada. Con `all` vacía el
 // programa entero. Siempre se acota por program_id: nunca se borra un socio suelto sin programa.
-app.delete("/api/loyalty/programs/:id/socios", requireAuth, async (req, res) => {
+app.delete("/api/loyalty/programs/:id/socios", soloEquipo, async (req, res) => {
   try {
+    if (await lyEsFP(req.params.id)) return res.status(404).json(LY_NO_DISPONIBLE);
     const pid = encodeURIComponent(req.params.id);
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(x => /^[0-9a-f-]{36}$/i.test(x)) : [];
     if (!req.body?.all && !ids.length) return res.status(400).json({ error: "Indica qué socios borrar" });
@@ -2050,7 +2051,9 @@ app.post("/api/loyalty/redeem", soloEquipo, async (req, res) => {
 });
 
 // Fidelización v2 (tarjeta del cliente, escáner del mesón, administración). Ver fp-loyalty.js.
-require("./fp-loyalty.js")({ app, lyRest, lyUno, rateLimit, requireAuth, authInfo, clienteDe, empresaDeLaSesion, parseCookies, JWT_SECRET });
+// DESACTIVADO (3-dic-2026): Family Pet's vive ahora en la Edge Function `fp` de Supabase. Esta v2 de
+// Render quedaba en paralelo sobre las mismas tablas, con login de caja, alta y admin propios.
+// require("./fp-loyalty.js")({ app, lyRest, lyUno, rateLimit, requireAuth, authInfo, clienteDe, empresaDeLaSesion, parseCookies, JWT_SECRET });
 
 // ===============================
 // 📣 META ADS ADVISOR
