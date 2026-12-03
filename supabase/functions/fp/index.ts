@@ -536,12 +536,13 @@ app.post("/api/fp/admin/sorteo", adminAuth, async (req: any, res: any) => {
     const p = req.p;
     const mes = String(req.body?.mes || "");
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) return res.status(400).json({ error: "Mes no válido" });
-    const ya = lyUno(await lyRest(`loyalty_draws?program_id=eq.${p.id}&mes=eq.${mes}&select=id&limit=1`));
+    if (!p.sorteo_activo) return res.status(400).json({ error: "El sorteo está desactivado en los ajustes" });
+    const ya =lyUno(await lyRest(`loyalty_draws?program_id=eq.${p.id}&mes=eq.${mes}&select=id&limit=1`));
     if (ya) return res.status(409).json({ error: "Ese mes ya se sorteó" });
     if (mes >= hoyChile().fecha.slice(0, 7)) return res.status(400).json({ error: "Solo se puede sortear un mes ya terminado" });
     const [y, m] = mes.split("-").map(Number);
     const fin = new Date(Date.UTC(y, m, 1)).toISOString();
-    const lista = await lyRest(`loyalty_members?program_id=eq.${p.id}&sorteo_ok=eq.true&created_at=lt.${enc(fin)}&select=id,nombre,telefono&limit=5000`);
+    const lista = await lyRest(`loyalty_members?program_id=eq.${p.id}&sorteo_ok=eq.true&ultima_visita=not.is.null&created_at=lt.${enc(fin)}&select=id,nombre,telefono&limit=5000`);
     if (!lista.length) return res.status(400).json({ error: "No hay participantes ese mes" });
     const g = lista[crypto.randomInt(0, lista.length)];
     await lyRest("loyalty_draws", { method: "POST", body: JSON.stringify({ program_id: p.id, mes, member_id: g.id, premio: p.sorteo_texto || null, participantes: lista.length }) });
@@ -620,8 +621,11 @@ const porPublico = (subs: any[], pub: string) => pub === "todos" || !PUBLICOS.in
 
 // ── Cliente ─────────────────────────────────────────────────────────────────
 app.get("/api/fp/:slug/push/clave", rateLimit(60, "fp-pushk"), (_req: any, res: any) => res.json({ clave: VAPID_PUB }));
-app.post("/api/fp/:slug/push/suscribir", rateLimit(20, "fp-push"), async (req: any, res: any) => {
+// Solo servicios de push reales: sin esto el servidor haría POST a cualquier host https que mande el cliente.
+const PUSH_HOST = /^https:\/\/([\w-]+\.)*(googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)\//i;
+app.post("/api/fp/:slug/push/suscribir", rateLimit(20, "fp-push"), async (req: any, res: any, next: any) => {
   try {
+    if (req.params.slug === "admin") return next();   // /api/fp/admin/push/suscribir es otra ruta (más abajo)
     const p = await progPorSlug(req.params.slug);
     if (!p) return res.status(404).json({ error: "Programa no disponible" });
     const { codigo, clave, sub } = req.body || {};
@@ -629,13 +633,17 @@ app.post("/api/fp/:slug/push/suscribir", rateLimit(20, "fp-push"), async (req: a
     if (!m || !iguales(m.qr_clave, clave)) return res.status(401).json({ error: "Tarjeta no válida en este teléfono" });
     const ep = String(sub?.endpoint || ""), k = sub?.keys || {};
     if (!/^https:\/\/[^\s]{10,500}$/.test(ep) || !k.p256dh || !k.auth || String(k.p256dh).length > 200 || String(k.auth).length > 100) return res.status(400).json({ error: "Suscripción no válida" });
+    if (!PUSH_HOST.test(ep)) return res.status(400).json({ error: "Suscripción no válida" });
+    const previas = await lyRest(`fp_push_subs?member_id=eq.${m.id}&select=id,endpoint&limit=20`) || [];
+    if (previas.length >= 8 && !previas.some((x: any) => x.endpoint === ep)) return res.status(429).json({ error: "Demasiados dispositivos con avisos en esta tarjeta" });
     await lyRest("fp_push_subs?on_conflict=endpoint", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({ program_id: p.id, member_id: m.id, endpoint: ep, p256dh: String(k.p256dh), auth: String(k.auth), ua: String(req.headers["user-agent"] || "").slice(0, 160) }) });
     res.json({ ok: true });
   } catch (e) { fallo(res, e, "push suscribir"); }
 });
-app.post("/api/fp/:slug/push/baja", rateLimit(20, "fp-push"), async (req: any, res: any) => {
+app.post("/api/fp/:slug/push/baja", rateLimit(20, "fp-push"), async (req: any, res: any, next: any) => {
   try {
+    if (req.params.slug === "admin") return next();
     const p = await progPorSlug(req.params.slug);
     if (!p) return res.status(404).json({ error: "Programa no disponible" });
     const { codigo, clave, endpoint } = req.body || {};
@@ -658,7 +666,7 @@ app.get("/api/fp/admin/push/estado", adminAuth, async (req: any, res: any) => {
 app.post("/api/fp/admin/push/suscribir", rateLimit(20, "fp-pushadm"), adminAuth, async (req: any, res: any) => {
   try {
     const sub = req.body?.sub || {}; const ep = String(sub.endpoint || ""), k = sub.keys || {};
-    if (!/^https:\/\/[^\s]{10,500}$/.test(ep) || !k.p256dh || !k.auth || String(k.p256dh).length > 200 || String(k.auth).length > 100) return res.status(400).json({ error: "Suscripción no válida" });
+    if (!/^https:\/\/[^\s]{10,500}$/.test(ep) || !k.p256dh || !k.auth || String(k.p256dh).length > 200 || String(k.auth).length > 100 || !PUSH_HOST.test(ep)) return res.status(400).json({ error: "Suscripción no válida" });
     await lyRest("fp_push_admin?on_conflict=endpoint", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({ program_id: req.p.id, endpoint: ep, p256dh: String(k.p256dh), auth: String(k.auth), ua: String(req.headers["user-agent"] || "").slice(0, 160) }) });
     res.json({ ok: true });
