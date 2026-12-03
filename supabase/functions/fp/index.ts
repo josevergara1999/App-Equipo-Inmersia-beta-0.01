@@ -204,7 +204,18 @@ app.post("/api/fp/:slug/alta", rateLimit(15, "fp-alta"), async (req: any, res: a
     if (!socio) return res.status(500).json({ error: "No se pudo crear la tarjeta, intenta de nuevo" });
 
     await lyRest("loyalty_events", { method: "POST", body: JSON.stringify({ member_id: socio.id, tipo: "alta", cantidad: 0, saldo_despues: 0 }) });
+    // Un correo o teléfono que ya tiene otra tarjeta en este programa no recibe el descuento otra vez.
+    let repetido = false;
     if (p.bienvenida_activa) {
+      const filtros: string[] = [];
+      if (email) filtros.push(`email.eq.${encodeURIComponent(email)}`);
+      if (telefono.length >= 8) filtros.push(`telefono.eq.${encodeURIComponent(telefono)}`);
+      if (filtros.length) {
+        const otros = await lyRest(`loyalty_members?program_id=eq.${p.id}&id=neq.${socio.id}&or=(${filtros.join(",")})&select=id&limit=1`);
+        repetido = Array.isArray(otros) && otros.length > 0;
+      }
+    }
+    if (p.bienvenida_activa && !repetido) {
       await lyRest("loyalty_coupons", { method: "POST", body: JSON.stringify({ member_id: socio.id, tipo: "bienvenida", descripcion: p.bienvenida_texto || "Descuento de bienvenida" }) });
     }
     res.json({ codigo: socio.codigo, clave: socio.qr_clave, codigo6: socio.codigo6, qrSeg: p.qr_segundos, meta: p.meta });
@@ -290,8 +301,12 @@ app.post("/api/fp/:slug/caja/login", rateLimit(10, "fp-pin"), async (req: any, r
     const p = await progPorSlug(req.params.slug);
     const pin = String(req.body?.pin || "").replace(/\D/g, "");
     if (!p || !p.activo || pin.length !== 6) return res.status(401).json({ error: "PIN incorrecto" });
-    const clave = "pin:" + p.id;
-    const dentro = await lyRest("rpc/fp_rl_hit", { method: "POST", body: JSON.stringify({ p_clave: clave, p_max: 10, p_ventana_seg: 600 }) });
+    // Dos topes: por IP (10 en 10 min, lo que ve un atacante) y uno global del programa, mucho más
+    // alto (100 en 10 min), para frenar ataques repartidos sin que un solo tercero bloquee a todos los cajeros.
+    const clave = "pin:" + p.id + ":" + ipDe(req);
+    const dentroIp = await lyRest("rpc/fp_rl_hit", { method: "POST", body: JSON.stringify({ p_clave: clave, p_max: 10, p_ventana_seg: 600 }) });
+    const dentroGlobal = dentroIp && await lyRest("rpc/fp_rl_hit", { method: "POST", body: JSON.stringify({ p_clave: "pin:" + p.id, p_max: 100, p_ventana_seg: 600 }) });
+    const dentro = dentroIp && dentroGlobal;
     if (!dentro) {
       console.warn("fp PIN bloqueado (demasiados fallos) programa=" + p.slug);
       return res.status(429).json({ error: "Demasiados intentos fallidos. Espera unos minutos" });
