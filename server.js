@@ -5696,6 +5696,10 @@ app.get("/caja/:slug",  (req, res) => { res.sendFile(path.join(__dirname, "publi
 app.get("/fp/privacidad", (req, res) => { res.sendFile(path.join(__dirname, "public", "fp", "privacidad.html")); });
 app.get("/fidelizacion-admin", (req, res) => { res.sendFile(path.join(__dirname, "public", "fp", "admin", "index.html")); });
 
+app.all("/api/*", (req, res) => { res.status(404).json({ error: "No existe" }); });
+app.get(["/fp/tarjeta", "/fp/tarjeta/*"], (req, res) => { res.redirect(302, "https://club.familypets.cl/"); });
+app.get(["/fp/caja", "/fp/caja/*"], (req, res) => { res.redirect(302, "https://caja.familypets.cl/"); });
+app.get(["/fp/admin", "/fp/admin/*"], (req, res) => { res.redirect(302, "https://admin.familypets.cl/"); });
 app.get("*", (req, res) => { res.sendFile(path.join(__dirname, "public", "index.html")); });
 
 app.listen(PORT, () => { console.log("Server INMERSIA v3.3 corriendo en puerto", PORT); });
