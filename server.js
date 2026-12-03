@@ -5657,6 +5657,10 @@ app.use("/api/v1", v1);
 // ===============================
 // 🟢 SERVIR FRONTEND
 // ===============================
+// Family Pet's vive ahora en sus propios dominios; las páginas viejas redirigen ANTES del servidor estático.
+app.get(["/fp/tarjeta", "/fp/tarjeta/*"], (req, res) => { res.redirect(302, "https://club.familypets.cl/"); });
+app.get(["/fp/caja", "/fp/caja/*"], (req, res) => { res.redirect(302, "https://caja.familypets.cl/"); });
+app.get(["/fp/admin", "/fp/admin/*"], (req, res) => { res.redirect(302, "https://admin.familypets.cl/"); });
 app.use(express.static(path.join(__dirname, "public")));
 app.get("/guion", (req, res) => { res.sendFile(path.join(__dirname, "public", "inm_guion_definitivo.html")); });
 
@@ -5697,9 +5701,6 @@ app.get("/fp/privacidad", (req, res) => { res.sendFile(path.join(__dirname, "pub
 app.get("/fidelizacion-admin", (req, res) => { res.sendFile(path.join(__dirname, "public", "fp", "admin", "index.html")); });
 
 app.all("/api/*", (req, res) => { res.status(404).json({ error: "No existe" }); });
-app.get(["/fp/tarjeta", "/fp/tarjeta/*"], (req, res) => { res.redirect(302, "https://club.familypets.cl/"); });
-app.get(["/fp/caja", "/fp/caja/*"], (req, res) => { res.redirect(302, "https://caja.familypets.cl/"); });
-app.get(["/fp/admin", "/fp/admin/*"], (req, res) => { res.redirect(302, "https://admin.familypets.cl/"); });
 app.get("*", (req, res) => { res.sendFile(path.join(__dirname, "public", "index.html")); });
 
 app.listen(PORT, () => { console.log("Server INMERSIA v3.3 corriendo en puerto", PORT); });
