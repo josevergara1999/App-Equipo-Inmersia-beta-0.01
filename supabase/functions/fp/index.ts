@@ -222,7 +222,7 @@ app.post("/api/fp/:slug/alta", rateLimit(15, "fp-alta"), async (req: any, res: a
   } catch (e: any) { console.error("fp alta:", e.message); res.status(500).json({ error: "No se pudo crear la tarjeta" }); }
 });
 
-app.post("/api/fp/:slug/tarjeta", rateLimit(60, "fp-tarjeta"), async (req: any, res: any) => {
+app.post("/api/fp/:slug/tarjeta", rateLimit(240, "fp-tarjeta"), async (req: any, res: any) => {
   try {
     const p = await progPorSlug(req.params.slug);
     if (!p) return res.status(404).json({ error: "Programa no disponible" });
