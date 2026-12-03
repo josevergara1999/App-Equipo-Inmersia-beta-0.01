@@ -17,7 +17,7 @@ import webpush from "npm:web-push@3.6.7";
 const SB_URL = Deno.env.get("SUPABASE_URL") || "";
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const SECRET = Deno.env.get("FP_SECRET") || "";
-const ORIGENES = (Deno.env.get("FP_ORIGINS") || "https://josevergara1999.github.io").split(",").map((s) => s.trim()).filter(Boolean);
+const ORIGENES = (Deno.env.get("FP_ORIGINS") || "https://josevergara1999.github.io,https://club.familypets.cl,https://admin.familypets.cl,https://caja.familypets.cl").split(",").map((s) => s.trim()).filter(Boolean);
 
 // ── Acceso a la base (PostgREST con service_role) ───────────────────────────
 async function lyRest(path: string, opts: any = {}) {
