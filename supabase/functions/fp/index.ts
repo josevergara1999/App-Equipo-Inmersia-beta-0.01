@@ -288,7 +288,7 @@ async function cajaAuth(req: any, res: any, next: any) {
   } catch { res.status(401).json({ error: "Entra con tu PIN" }); }
 }
 
-const limpio = (v: any, n: number) => String(v ?? "").replace(/[ -]/g, " ").trim().slice(0, n);
+const limpio = (v: any, n: number) => String(v ?? "").replace(/[\x00-\x1f]/g, " ").trim().slice(0, n);
 // Anota en el último movimiento del cajero con ese socio qué celular lo hizo y el detalle de la compra.
 async function anotarMov(memberId: string, cashierId: string, tipo: string, disp: string, nota: string) {
   if (!disp && !nota) return;
