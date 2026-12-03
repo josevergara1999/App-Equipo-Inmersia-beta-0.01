@@ -270,6 +270,11 @@ app.post("/api/fp/:slug/elegir", rateLimit(30, "fp-elegir"), async (req: any, re
 // ===========================================================================
 const CAJA_TTL = 7 * 24 * 3600000;
 // Cada petición vuelve a mirar en la base que el cajero siga activo y que el PIN no haya cambiado.
+// Con sesión válida se cuenta por cajero y no por IP: varios teléfonos tras una misma IP pública
+// (WiFi del local, datos móviles) no se bloquean entre sí, ni un tercero sin token gasta el cupo de la caja.
+function rateLimitCajero(req: any, res: any, next: any) {
+  return rateLimit(80, "fp-cajero")({ ...req, headers: { ...req.headers, "x-forwarded-for": "cajero-" + (req.cajero?.id || "x") } }, res, next);
+}
 async function cajaAuth(req: any, res: any, next: any) {
   try {
     const d = leerToken(req, "caja");
@@ -326,7 +331,7 @@ app.post("/api/fp/:slug/caja/login", rateLimit(10, "fp-pin"), async (req: any, r
 app.post("/api/fp/caja/salir", (_req: any, res: any) => res.json({ ok: true }));
 app.get("/api/fp/caja/yo", cajaAuth, (req: any, res: any) => res.json({ cajero: req.cajero.nombre, programa: req.prog.nombre, meta: req.prog.meta, premio: req.prog.premio }));
 
-app.post("/api/fp/caja/buscar", rateLimit(80, "fp-caja"), cajaAuth, async (req: any, res: any) => {
+app.post("/api/fp/caja/buscar", cajaAuth, rateLimitCajero, async (req: any, res: any) => {
   try {
     const r: any = await resolverSocio(req.prog, req.body || {});
     if (r.error) return res.status(r.status).json({ error: r.error });
@@ -346,7 +351,7 @@ const rpcSocio = (fn: string, armar: any) => async (req: any, res: any) => {
     res.json({ ...out, estado: est });
   } catch (e: any) { console.error(fn + ":", e.message); res.status(500).json({ error: "No se pudo completar, intenta de nuevo" }); }
 };
-app.get("/api/fp/caja/historial", rateLimit(60, "fp-caja"), cajaAuth, async (req: any, res: any) => {
+app.get("/api/fp/caja/historial", cajaAuth, rateLimitCajero, async (req: any, res: any) => {
   try {
     const dia = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
     const hoy = dia(new Date());
@@ -356,10 +361,10 @@ app.get("/api/fp/caja/historial", rateLimit(60, "fp-caja"), cajaAuth, async (req
     res.json({ items });
   } catch (e) { fallo(res, e); }
 });
-app.post("/api/fp/caja/sellar",  rateLimit(80, "fp-caja"), cajaAuth, rpcSocio("fp_sellar",         (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
-app.post("/api/fp/caja/canjear", rateLimit(80, "fp-caja"), cajaAuth, rpcSocio("fp_canjear_premio", (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
+app.post("/api/fp/caja/sellar",  cajaAuth, rateLimitCajero, rpcSocio("fp_sellar",         (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
+app.post("/api/fp/caja/canjear", cajaAuth, rateLimitCajero, rpcSocio("fp_canjear_premio", (m: any, req: any, k: any) => ({ p_member: m.id, p_cashier: req.cajero.id, p_idem: k })));
 
-app.post("/api/fp/caja/cupon", rateLimit(80, "fp-caja"), cajaAuth, async (req: any, res: any) => {
+app.post("/api/fp/caja/cupon", cajaAuth, rateLimitCajero, async (req: any, res: any) => {
   try {
     const r: any = await resolverSocio(req.prog, req.body || {});
     if (r.error) return res.status(r.status).json({ error: r.error });
@@ -604,7 +609,7 @@ async function enviarPush(subs: any[], armar: (s: any) => any) {
   for (let i = 0; i < subs.length; i += 15) {
     await Promise.all(subs.slice(i, i + 15).map(async (s) => {
       try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(armar(s)), { TTL: 6 * 3600 });
+        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(armar(s)), { TTL: 6 * 3600, timeout: 8000 });
         ok++;
       } catch (e: any) {
         mal++;
@@ -622,7 +627,7 @@ const porPublico = (subs: any[], pub: string) => pub === "todos" || !PUBLICOS.in
 // ── Cliente ─────────────────────────────────────────────────────────────────
 app.get("/api/fp/:slug/push/clave", rateLimit(60, "fp-pushk"), (_req: any, res: any) => res.json({ clave: VAPID_PUB }));
 // Solo servicios de push reales: sin esto el servidor haría POST a cualquier host https que mande el cliente.
-const PUSH_HOST = /^https:\/\/([\w-]+\.)*(googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)\//i;
+const PUSH_HOST = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[\w-]+\.push\.services\.mozilla\.com|[\w-]+\.push\.apple\.com|[\w.-]+\.notify\.windows\.com)\//i;
 app.post("/api/fp/:slug/push/suscribir", rateLimit(20, "fp-push"), async (req: any, res: any, next: any) => {
   try {
     if (req.params.slug === "admin") return next();   // /api/fp/admin/push/suscribir es otra ruta (más abajo)
@@ -638,6 +643,9 @@ app.post("/api/fp/:slug/push/suscribir", rateLimit(20, "fp-push"), async (req: a
     if (previas.length >= 8 && !previas.some((x: any) => x.endpoint === ep)) return res.status(429).json({ error: "Demasiados dispositivos con avisos en esta tarjeta" });
     await lyRest("fp_push_subs?on_conflict=endpoint", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({ program_id: p.id, member_id: m.id, endpoint: ep, p256dh: String(k.p256dh), auth: String(k.auth), ua: String(req.headers["user-agent"] || "").slice(0, 160) }) });
+    // Recuento posterior: dos altas en paralelo se saltan el tope de arriba; la que lo pasa se retira.
+    const ahora = await lyRest(`fp_push_subs?member_id=eq.${m.id}&select=id,endpoint&limit=50`) || [];
+    if (ahora.length > 8) { await lyRest(`fp_push_subs?endpoint=eq.${enc(ep)}`, { method: "DELETE" }).catch(() => {}); return res.status(429).json({ error: "Demasiados dispositivos con avisos en esta tarjeta" }); }
     res.json({ ok: true });
   } catch (e) { fallo(res, e, "push suscribir"); }
 });
