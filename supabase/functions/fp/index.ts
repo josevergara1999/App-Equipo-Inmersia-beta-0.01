@@ -227,11 +227,44 @@ app.post("/api/fp/:slug/tarjeta", rateLimit(240, "fp-tarjeta"), async (req: any,
     const p = await progPorSlug(req.params.slug);
     if (!p) return res.status(404).json({ error: "Programa no disponible" });
     const { codigo, clave } = req.body || {};
-    const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,codigo,codigo6,nombre,saldo,canjes,qr_clave,ultimo_sello,tarjeta,sorteo_ok,program_id&limit=1`));
+    const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,codigo,codigo6,nombre,saldo,canjes,qr_clave,ultimo_sello,tarjeta,sorteo_ok,program_id,nfc_pin_hash&limit=1`));
     if (!m || !iguales(m.qr_clave, clave)) return res.status(401).json({ error: "Tarjeta no válida en este teléfono" });
     const est = await estadoSocio(p, m);
-    res.json({ ...est, tarjeta: m.tarjeta, sorteo: !!p.sorteo_activo && m.sorteo_ok });
+    res.json({ ...est, nfcPin: !!m.nfc_pin_hash, tarjeta: m.tarjeta, sorteo: !!p.sorteo_activo && m.sorteo_ok });
   } catch (e) { fallo(res, e, "tarjeta"); }
+});
+
+// Sello por NFC: la tarjeta fisica lleva ?nfc=<codigo del local>. El cliente confirma con su clave de 4 digitos.
+app.post("/api/fp/:slug/nfc", rateLimit(30, "fp-nfc"), async (req: any, res: any) => {
+  try {
+    const p = lyUno(await lyRest(`loyalty_programs?slug=eq.${enc(String(req.params.slug || ""))}&select=id,activo,nfc_codigo&limit=1`));
+    if (!p || !p.activo) return res.status(404).json({ error: "Programa no disponible" });
+    const { codigo, clave, nfc, pin, definir, idem: k } = req.body || {};
+    const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,qr_clave,nfc_pin_hash,nfc_pin_salt,nfc_intentos,nfc_bloqueo&limit=1`));
+    if (!m || !iguales(m.qr_clave, clave)) return res.status(401).json({ error: "Tarjeta no válida en este teléfono" });
+    if (!p.nfc_codigo || !iguales(p.nfc_codigo, nfc)) return res.status(400).json({ error: "Tarjeta del local no válida" });
+    const llave = idem(k);
+    if (!llave) return res.status(400).json({ error: "Solicitud no válida" });
+    if (!/^\d{4}$/.test(String(pin || ""))) return res.status(400).json({ error: "La clave son 4 dígitos" });
+    if (m.nfc_bloqueo && new Date(m.nfc_bloqueo).getTime() > Date.now()) {
+      return res.status(429).json({ error: "Clave bloqueada por intentos fallidos. Prueba en unos minutos", bloqueado: true });
+    }
+    if (!m.nfc_pin_hash) {
+      if (!definir) return res.status(409).json({ error: "Primero define tu clave", definir: true });
+      const salt = crypto.randomBytes(12).toString("hex");
+      await lyRest(`loyalty_members?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ nfc_pin_salt: salt, nfc_pin_hash: await hashPin(pin, salt), nfc_intentos: 0, nfc_bloqueo: null }) });
+    } else {
+      if (!iguales(await hashPin(pin, m.nfc_pin_salt), m.nfc_pin_hash)) {
+        const n = (m.nfc_intentos || 0) + 1;
+        const bloq = n >= 5;
+        await lyRest(`loyalty_members?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ nfc_intentos: bloq ? 0 : n, nfc_bloqueo: bloq ? new Date(Date.now() + 15 * 60000).toISOString() : null }) });
+        return res.status(401).json({ error: bloq ? "Clave bloqueada 15 minutos por intentos fallidos" : "Clave incorrecta", quedan: bloq ? 0 : 5 - n, bloqueado: bloq });
+      }
+      if (m.nfc_intentos) await lyRest(`loyalty_members?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ nfc_intentos: 0, nfc_bloqueo: null }) });
+    }
+    const r = await lyRest("rpc/fp_sellar", { method: "POST", body: JSON.stringify({ p_member: m.id, p_cashier: null, p_idem: "nfc:" + llave }) });
+    res.json(r);
+  } catch (e) { fallo(res, e, "nfc"); }
 });
 
 async function anonimizar(socioId: string) {
