@@ -237,12 +237,14 @@ app.post("/api/fp/:slug/tarjeta", rateLimit(240, "fp-tarjeta"), async (req: any,
 // Sello por NFC: la tarjeta fisica lleva ?nfc=<codigo del local>. El cliente confirma con su clave de 4 digitos.
 app.post("/api/fp/:slug/nfc", rateLimit(30, "fp-nfc"), async (req: any, res: any) => {
   try {
-    const p = lyUno(await lyRest(`loyalty_programs?slug=eq.${enc(String(req.params.slug || ""))}&select=id,activo,nfc_codigo&limit=1`));
+    const p = lyUno(await lyRest(`loyalty_programs?slug=eq.${enc(String(req.params.slug || ""))}&select=id,activo,nfc_codigo,nfc_codigo_prev,nfc_prev_hasta&limit=1`));
     if (!p || !p.activo) return res.status(404).json({ error: "Programa no disponible" });
-    const { codigo, clave, nfc, pin, definir, idem: k } = req.body || {};
+    const { codigo, clave, nfc, pin, definir, idem: k, cupon } = req.body || {};
     const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,qr_clave,nfc_pin_hash,nfc_pin_salt,nfc_intentos,nfc_bloqueo&limit=1`));
     if (!m || !iguales(m.qr_clave, clave)) return res.status(401).json({ error: "Tarjeta no válida en este teléfono" });
-    if (!p.nfc_codigo || !iguales(p.nfc_codigo, nfc)) return res.status(400).json({ error: "Tarjeta del local no válida" });
+    // Vale el codigo actual, o el anterior mientras dure su margen tras una rotacion desde caja.
+    const previoVale = !!p.nfc_codigo_prev && !!p.nfc_prev_hasta && new Date(p.nfc_prev_hasta).getTime() > Date.now() && iguales(p.nfc_codigo_prev, nfc);
+    if (!p.nfc_codigo || !(iguales(p.nfc_codigo, nfc) || previoVale)) return res.status(400).json({ error: "Tarjeta del local no válida o desactualizada", desactualizada: !!p.nfc_codigo_prev });
     const llave = idem(k);
     if (!llave) return res.status(400).json({ error: "Solicitud no válida" });
     if (!/^\d{4}$/.test(String(pin || ""))) return res.status(400).json({ error: "La clave son 4 dígitos" });
@@ -262,8 +264,14 @@ app.post("/api/fp/:slug/nfc", rateLimit(30, "fp-nfc"), async (req: any, res: any
       }
       if (m.nfc_intentos) await lyRest(`loyalty_members?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ nfc_intentos: 0, nfc_bloqueo: null }) });
     }
+    // Descuento de bienvenida pedido por el cliente (ya confirmo con su clave). Un solo uso: fp_usar_cupon lo marca usado.
+    let cup: any = null;
+    if (cupon === true) {
+      const cu = lyUno(await lyRest(`loyalty_coupons?member_id=eq.${m.id}&tipo=eq.bienvenida&select=id&limit=1`));
+      cup = cu ? await lyRest("rpc/fp_usar_cupon", { method: "POST", body: JSON.stringify({ p_cupon: cu.id, p_cashier: null }) }) : { ok: false, motivo: "no_existe" };
+    }
     const r = await lyRest("rpc/fp_sellar", { method: "POST", body: JSON.stringify({ p_member: m.id, p_cashier: null, p_idem: "nfc:" + llave }) });
-    res.json(r);
+    res.json(cup ? { ...r, cupon: cup } : r);
   } catch (e) { fallo(res, e, "nfc"); }
 });
 
@@ -407,6 +415,29 @@ app.post("/api/fp/caja/cupon", cajaAuth, rateLimitCajero, async (req: any, res: 
     if (out?.ok) await anotarMov(r.m.id, req.cajero.id, "cupon", limpio(req.body?.disp, 60), limpio(req.body?.nota, 300));
     res.json({ ...out, estado: await estadoSocio(req.prog, r.m) });
   } catch { res.status(500).json({ error: "No se pudo completar, intenta de nuevo" }); }
+});
+
+// Tarjeta NFC desde caja: ver el codigo vigente (para grabar una tarjeta nueva) y rotarlo.
+// Rotar = el codigo actual pasa a "previo" y sigue valiendo 60 min, por si la escritura en la tarjeta se corta.
+const NFC_MARGEN_MIN = 60;
+const nfcUrl = (cod: string) => `https://club.familypets.cl/?nfc=${cod}`;
+app.get("/api/fp/caja/nfc", cajaAuth, rateLimitCajero, async (req: any, res: any) => {
+  try {
+    const p = lyUno(await lyRest(`loyalty_programs?id=eq.${req.prog.id}&select=nfc_codigo,nfc_rotado_at&limit=1`));
+    if (!p || !p.nfc_codigo) return res.status(404).json({ error: "Este programa no tiene tarjeta NFC" });
+    res.json({ codigo: p.nfc_codigo, url: nfcUrl(p.nfc_codigo), rotadoAt: p.nfc_rotado_at || null });
+  } catch (e) { fallo(res, e); }
+});
+app.post("/api/fp/caja/nfc-rotar", cajaAuth, rateLimitCajero, async (req: any, res: any) => {
+  try {
+    const p = lyUno(await lyRest(`loyalty_programs?id=eq.${req.prog.id}&select=nfc_codigo&limit=1`));
+    if (!p || !p.nfc_codigo) return res.status(404).json({ error: "Este programa no tiene tarjeta NFC" });
+    const nuevo = crypto.randomBytes(6).toString("hex");
+    const ahora = new Date();
+    const r = await lyRest(`loyalty_programs?id=eq.${req.prog.id}&nfc_codigo=eq.${enc(p.nfc_codigo)}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ nfc_codigo: nuevo, nfc_codigo_prev: p.nfc_codigo, nfc_prev_hasta: new Date(ahora.getTime() + NFC_MARGEN_MIN * 60000).toISOString(), nfc_rotado_at: ahora.toISOString() }) });
+    if (!Array.isArray(r) || !r.length) return res.status(409).json({ error: "Otro celular rotó el código al mismo tiempo. Intenta de nuevo" });
+    res.json({ codigo: nuevo, url: nfcUrl(nuevo), rotadoAt: ahora.toISOString(), margenMin: NFC_MARGEN_MIN });
+  } catch (e) { fallo(res, e); }
 });
 
 // ===========================================================================
