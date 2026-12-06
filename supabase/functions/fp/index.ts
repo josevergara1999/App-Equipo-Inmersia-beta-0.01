@@ -306,6 +306,45 @@ app.post("/api/fp/:slug/elegir", rateLimit(30, "fp-elegir"), async (req: any, re
   } catch (e) { fallo(res, e); }
 });
 
+// Perfil del cliente: ve su nombre y correo, y puede cambiar el correo (el nombre no se edita desde la app).
+async function socioAutenticado(req: any, res: any, campos: string) {
+  const p = await progPorSlug(req.params.slug);
+  if (!p) { res.status(404).json({ error: "Programa no disponible" }); return null; }
+  const { codigo, clave } = req.body || {};
+  const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,qr_clave,${campos}&limit=1`));
+  if (!m || !iguales(m.qr_clave, clave)) { res.status(401).json({ error: "Tarjeta no válida en este teléfono" }); return null; }
+  return { p, m };
+}
+
+app.post("/api/fp/:slug/perfil", rateLimit(60, "fp-perfil"), async (req: any, res: any) => {
+  try {
+    const r = await socioAutenticado(req, res, "nombre,email,mascota,created_at");
+    if (!r) return;
+    res.json({ nombre: r.m.nombre, email: r.m.email || "", mascota: r.m.mascota || "", desde: r.m.created_at || null });
+  } catch (e) { fallo(res, e, "perfil"); }
+});
+
+app.post("/api/fp/:slug/perfil/correo", rateLimit(10, "fp-perfil-correo"), async (req: any, res: any) => {
+  try {
+    const r = await socioAutenticado(req, res, "id");
+    if (!r) return;
+    const emailRaw = String((req.body || {}).email || "").trim().toLowerCase().slice(0, 120);
+    if (!/^[\w.+-]+@[\w.-]+\.\w{2,}$/.test(emailRaw)) return res.status(400).json({ error: "Escribe un correo válido" });
+    await lyRest(`loyalty_members?id=eq.${r.m.id}`, { method: "PATCH", body: JSON.stringify({ email: emailRaw }) });
+    res.json({ ok: true, email: emailRaw });
+  } catch (e) { fallo(res, e, "perfil correo"); }
+});
+
+// Historial de la tarjeta: solo lo que el cliente necesita ver (sin cajero, dispositivo ni notas de caja).
+app.post("/api/fp/:slug/historial", rateLimit(60, "fp-historial"), async (req: any, res: any) => {
+  try {
+    const r = await socioAutenticado(req, res, "id");
+    if (!r) return;
+    const evs: any[] = await lyRest(`loyalty_events?member_id=eq.${r.m.id}&tipo=in.(alta,sello,canje,cupon)&select=tipo,created_at,saldo_despues&order=created_at.desc&limit=100`) || [];
+    res.json({ meta: r.p.meta, eventos: evs.map((e: any) => ({ tipo: e.tipo, at: e.created_at, saldo: e.saldo_despues })) });
+  } catch (e) { fallo(res, e, "historial"); }
+});
+
 // ===========================================================================
 // CAJERO
 // ===========================================================================
