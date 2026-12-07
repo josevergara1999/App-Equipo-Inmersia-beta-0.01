@@ -237,10 +237,10 @@ app.post("/api/fp/:slug/tarjeta", rateLimit(240, "fp-tarjeta"), async (req: any,
 // Sello por NFC: la tarjeta fisica lleva ?nfc=<codigo del local>. El cliente confirma con su clave de 4 digitos.
 app.post("/api/fp/:slug/nfc", rateLimit(30, "fp-nfc"), async (req: any, res: any) => {
   try {
-    const p = lyUno(await lyRest(`loyalty_programs?slug=eq.${enc(String(req.params.slug || ""))}&select=id,activo,nfc_codigo,nfc_codigo_prev,nfc_prev_hasta&limit=1`));
+    const p = lyUno(await lyRest(`loyalty_programs?slug=eq.${enc(String(req.params.slug || ""))}&select=id,activo,meta,nfc_codigo,nfc_codigo_prev,nfc_prev_hasta&limit=1`));
     if (!p || !p.activo) return res.status(404).json({ error: "Programa no disponible" });
     const { codigo, clave, nfc, pin, definir, idem: k, cupon } = req.body || {};
-    const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,qr_clave,nfc_pin_hash,nfc_pin_salt,nfc_intentos,nfc_bloqueo&limit=1`));
+    const m = lyUno(await lyRest(`loyalty_members?program_id=eq.${p.id}&codigo=eq.${enc(String(codigo || ""))}&select=id,saldo,qr_clave,nfc_pin_hash,nfc_pin_salt,nfc_intentos,nfc_bloqueo&limit=1`));
     if (!m || !iguales(m.qr_clave, clave)) return res.status(401).json({ error: "Tarjeta no válida en este teléfono" });
     // Vale el codigo actual, o el anterior mientras dure su margen tras una rotacion desde caja.
     const previoVale = !!p.nfc_codigo_prev && !!p.nfc_prev_hasta && new Date(p.nfc_prev_hasta).getTime() > Date.now() && iguales(p.nfc_codigo_prev, nfc);
@@ -265,13 +265,14 @@ app.post("/api/fp/:slug/nfc", rateLimit(30, "fp-nfc"), async (req: any, res: any
       if (m.nfc_intentos) await lyRest(`loyalty_members?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ nfc_intentos: 0, nfc_bloqueo: null }) });
     }
     // Descuento de bienvenida pedido por el cliente (ya confirmo con su clave). Un solo uso: fp_usar_cupon lo marca usado.
-    let cup: any = null;
+    // Usar el descuento NO suma sello: se marca el cupon y se responde con el saldo tal como esta.
     if (cupon === true) {
       const cu = lyUno(await lyRest(`loyalty_coupons?member_id=eq.${m.id}&tipo=eq.bienvenida&select=id&limit=1`));
-      cup = cu ? await lyRest("rpc/fp_usar_cupon", { method: "POST", body: JSON.stringify({ p_cupon: cu.id, p_cashier: null }) }) : { ok: false, motivo: "no_existe" };
+      const cup: any = cu ? await lyRest("rpc/fp_usar_cupon", { method: "POST", body: JSON.stringify({ p_cupon: cu.id, p_cashier: null }) }) : { ok: false, motivo: "no_existe" };
+      return res.json({ ok: !!cup?.ok, solo_cupon: true, saldo: m.saldo, meta: p.meta, cupon: cup });
     }
     const r = await lyRest("rpc/fp_sellar", { method: "POST", body: JSON.stringify({ p_member: m.id, p_cashier: null, p_idem: "nfc:" + llave }) });
-    res.json(cup ? { ...r, cupon: cup } : r);
+    res.json(r);
   } catch (e) { fallo(res, e, "nfc"); }
 });
 
